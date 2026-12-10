@@ -398,12 +398,9 @@ class Document(BaseDocument):
 				draft_name = self.name
 				self.set_new_name()
 
-				from frappe.model.rename_doc import rename_doc
-				rename_doc(self.doctype, draft_name, \
-					self.name, \
-					ignore_permissions=True, \
-					force=True, \
-					show_alert=False)
+				from frappe.model.rename_doc import rename_draft
+
+				rename_draft(self.doctype, draft_name, self.name)
 
 		self.run_post_save_methods()
 

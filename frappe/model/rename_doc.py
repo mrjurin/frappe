@@ -222,6 +222,67 @@ def rename_doc(
 
 	return new
 
+def rename_draft(doctype: str, old: str, new: str) -> None:
+	"""Give a draft its final name at submit (set_name_after_submit).
+
+	Runs inside the submit transaction, so unlike rename_doc it must not lock
+	whole tables: references are found with plain (non-locking) reads and
+	updated by primary key, so only the rows that point at the draft are locked.
+	A temporary draft name is never in user settings or user permissions, and
+	only this document's cache and search entry need refreshing.
+	"""
+	meta = frappe.get_meta(doctype)
+	rename_parent_and_child(doctype, old, new, meta)
+
+	for field in get_link_fields(doctype):
+		if not field["issingle"]:
+			_repoint(field["parent"], {field["fieldname"]: old}, field["fieldname"], new)
+
+	Singles = frappe.qb.DocType("Singles")
+	for df in get_dynamic_link_map().get(doctype, []):
+		link_meta = frappe.get_meta(df.parent)
+		if link_meta.is_virtual:
+			continue
+		if link_meta.issingle:
+			if frappe.db.get_singles_dict(df.parent).get(df.options) == doctype:
+				frappe.qb.update(Singles).set(Singles.value, new).where(
+					(Singles.doctype == df.parent) & (Singles.field == df.fieldname) & (Singles.value == old)
+				).run()
+		else:
+			_repoint(df.parent, {df.options: doctype, df.fieldname: old}, df.fieldname, new)
+
+	for dt, type_field, name_field in (
+		("File", "attached_to_doctype", "attached_to_name"),
+		("Version", "ref_doctype", "docname"),
+		("Comment", "reference_doctype", "reference_name"),
+		("Energy Point Log", "reference_doctype", "reference_name"),
+	):
+		_repoint(dt, {type_field: doctype, name_field: old}, name_field, new)
+
+	rename_password(doctype, old, new)
+
+	GlobalSearch = frappe.qb.Table("__global_search")
+	frappe.qb.update(GlobalSearch).set(GlobalSearch.name, new).where(
+		(GlobalSearch.doctype == doctype) & (GlobalSearch.name == old)
+	).run()
+
+	frappe.clear_document_cache(doctype, old)
+	frappe.clear_document_cache(doctype, new)
+
+
+def _repoint(doctype: str, filters: dict, fieldname: str, new: str) -> None:
+	# Plain SELECT takes no locks; UPDATE by name then locks only these rows.
+	# An UPDATE ... WHERE <unindexed column> would lock every row it scans
+	# until the submit commits, which blocked payroll for ~1 min per approval.
+	table = frappe.qb.DocType(doctype)
+	query = frappe.qb.from_(table).select(table.name)
+	for column, value in filters.items():
+		query = query.where(table[column] == value)
+	names = query.run(pluck=True)
+	if names:
+		frappe.qb.update(table).set(fieldname, new).where(table.name.isin(names)).run()
+
+
 def update_links(doctype, old, new):
 	link_fields = get_link_fields(doctype)
 	update_link_field_values(link_fields, old, new, doctype)
